@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OL-Scaling</title>
+<meta name="description" content="A benchmark of online learning rules: bits per byte against compute, on a stream read once.">
+<style>
+:root {
+  color-scheme: light;
+  --plane: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666; --grid: #e7e7e7; --axis: #c2c2c2;
+  --border: rgba(11,11,11,0.10); --wash: rgba(11,11,11,0.05);
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2;
+  --s8: #ec4647; --other: #8c8c8c;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --plane: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --grid: #303030; --axis: #474747;
+    --border: rgba(255,255,255,0.10); --wash: rgba(255,255,255,0.07);
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef;
+    --s8: #eb6263; --other: #7a7a7a;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--plane); color: var(--ink);
+       font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 980px; margin: 0 auto; padding: 40px 20px 64px; }
+h1 { font-size: 28px; margin: 0 0 6px; letter-spacing: -0.01em; }
+h2 { font-size: 16px; margin: 0 0 2px; }
+p { margin: 0; }
+a { color: inherit; }
+.lede { color: var(--ink-2); max-width: 66ch; }
+.sub { color: var(--ink-2); font-size: 13px; margin-bottom: 10px; }
+.controls { display: flex; flex-wrap: wrap; gap: 20px; align-items: center; margin: 28px 0 16px; }
+.group { display: flex; gap: 4px; align-items: center; }
+.group > span { color: var(--ink-2); font-size: 13px; margin-right: 6px; }
+button { font: inherit; font-size: 13px; color: var(--ink); background: transparent; border: 1px solid var(--border);
+         border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { background: var(--wash); }
+button[aria-pressed="true"] { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px;
+        margin-bottom: 16px; position: relative; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--ink-2); margin-bottom: 6px; }
+.legend i, .key { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
+svg { display: block; width: 100%; height: auto; overflow: visible; }
+svg text { font-size: 12px; fill: var(--ink-2); font-variant-numeric: tabular-nums; }
+svg text.name { fill: var(--ink); }
+.tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--border);
+       border-radius: 8px; padding: 8px 10px; font-size: 12.5px; box-shadow: 0 4px 16px rgba(0,0,0,0.12);
+       white-space: nowrap; display: none; z-index: 2; }
+.tip b { font-weight: 600; }
+.tip .row { display: flex; align-items: center; gap: 4px; }
+.tip .num { margin-left: auto; padding-left: 14px; font-variant-numeric: tabular-nums; }
+table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+th { text-align: left; font-weight: 500; color: var(--ink-2); font-size: 12.5px; }
+th, td { padding: 7px 10px 7px 0; border-bottom: 1px solid var(--grid); }
+td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+tr:last-child td { border-bottom: 0; }
+.scroll { overflow-x: auto; }
+footer { color: var(--ink-2); font-size: 13px; margin-top: 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>OL-Scaling</h1>
+  <p class="lede">A benchmark of online learning rules. A learner reads a stream of bytes once, predicting each byte
+    before it learns from it. Its score is the bits it needed per byte; its cost is the compute it spent per byte.
+    Lower and further left is better.</p>
+  <div class="controls">
+    <div class="group" id="datasets"><span>Dataset</span></div>
+    <div class="group" id="rungs"><span>Stream read</span></div>
+  </div>
+  <div id="content"><p class="sub" id="status">Loading results…</p></div>
+  <footer>Runs, code and rules: <a href="https://github.com/ol-scaling/bench">github.com/ol-scaling/bench</a>.
+    This page reads the results that repo publishes on every push.</footer>
+</main>
+<script>
+'use strict';
+const BASE = '/bench/results', REPO = 'https://github.com/ol-scaling/bench/tree/main/', FORMAT = 1;
+const NS = 'http://www.w3.org/2000/svg', SLOTS = 8;
+const state = {index: null, data: {}, dataset: null, rung: null};
+
+function h(tag, attrs = {}, text) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function s(tag, attrs = {}, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function short(n, unit = '') {
+  for (const [u, size] of [['T', 1e12], ['G', 1e9], ['M', 1e6], ['k', 1e3]])
+    if (n >= size) return `${+(n / size).toPrecision(3)} ${u}${unit}`;
+  return `${+n.toPrecision(3)}${unit ? ' ' + unit : ''}`;
+}
+function colors(result) {
+  // A submission keeps its colour whatever is shown: slots go by name over all the dataset's runs.
+  const names = [...new Set(result.runs.map(r => r.submission))].sort();
+  return name => names.indexOf(name) < SLOTS ? `var(--s${names.indexOf(name) + 1})` : 'var(--other)';
+}
+function ticks(lo, hi, about = 5) {
+  const raw = (hi - lo) / about, mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 5, 10].map(m => m * mag).find(m => m >= raw);
+  const out = [];
+  for (let v = Math.ceil(lo / step - 1e-9) * step; v <= hi + step * 1e-9; v += step) out.push(+v.toFixed(10));
+  return {step, out};
+}
+function frame(W, H, m, x0, x1, y0, y1, xlabel, ylabel, xfmt) {
+  // An empty plot: x is a log scale over whole factors of ten, y is linear. Returns the svg and the two scales.
+  const svg = s('svg', {viewBox: `0 0 ${W} ${H}`, role: 'img'});
+  const x = v => m.l + (Math.log10(v) - x0) / (x1 - x0) * (W - m.l - m.r);
+  const y = v => H - m.b - (v - y0) / (y1 - y0) * (H - m.t - m.b);
+  for (const v of ticks(y0, y1).out) {
+    svg.append(s('line', {x1: m.l, x2: W - m.r, y1: y(v), y2: y(v), stroke: 'var(--grid)'}));
+    svg.append(s('text', {x: m.l - 8, y: y(v) + 4, 'text-anchor': 'end'}, v.toFixed(1)));
+  }
+  for (let k = x0; k <= x1; k++) {
+    svg.append(s('line', {x1: x(10 ** k), x2: x(10 ** k), y1: m.t, y2: H - m.b, stroke: 'var(--grid)'}));
+    svg.append(s('text', {x: x(10 ** k), y: H - m.b + 18, 'text-anchor': 'middle'}, xfmt(10 ** k)));
+  }
+  svg.append(s('line', {x1: m.l, x2: W - m.r, y1: H - m.b, y2: H - m.b, stroke: 'var(--axis)'}));
+  svg.append(s('text', {x: (m.l + W - m.r) / 2, y: H - 6, 'text-anchor': 'middle'}, xlabel));
+  svg.append(s('text', {x: m.l - 44, y: m.t - 12}, ylabel));
+  return {svg, x, y};
+}
+function span(values) {
+  // A y range with a little air, on round numbers.
+  const lo = Math.min(...values), hi = Math.max(...values), pad = Math.max((hi - lo) * 0.12, 0.05);
+  const {step} = ticks(lo - pad, hi + pad);
+  return [Math.max(0, Math.floor((lo - pad) / step) * step), Math.ceil((hi + pad) / step) * step];
+}
+function tooltip(card) {
+  const tip = h('div', {class: 'tip'});
+  card.append(tip);
+  return {
+    show(rows, px, py) {
+      tip.replaceChildren(...rows);
+      tip.style.display = 'block';
+      const w = tip.offsetWidth, room = card.clientWidth;
+      tip.style.left = `${px + 14 + w > room ? px - 14 - w : px + 14}px`;
+      tip.style.top = `${py + 12}px`;
+    },
+    hide() { tip.style.display = 'none'; },
+  };
+}
+function row(color, label, value) {
+  const r = h('div', {class: 'row'});
+  if (color) r.append(h('i', {class: 'key', style: `background:${color}`}));
+  r.append(h('span', {}, label));
+  if (value !== undefined) r.append(h('span', {class: 'num'}, value));
+  return r;
+}
+function place(card, svg, event) {
+  const c = card.getBoundingClientRect();
+  return [event.clientX - c.left, event.clientY - c.top];
+}
+
+function frontier(result, points, color) {
+  const card = h('div', {class: 'card'});
+  card.append(h('h2', {}, 'Compute against score'));
+  card.append(h('p', {class: 'sub'}, `Each point is one configuration over the first ${short(state.rung, 'B')} of ` +
+    `${result.dataset}. The grey line is the frontier: the points nothing else beats on both.`));
+  const W = 920, H = 380, m = {l: 52, r: 24, t: 26, b: 46};
+  const fl = points.map(p => p.flops_per_byte);
+  const x0 = Math.floor(Math.log10(Math.min(...fl)) - 0.05), x1 = Math.ceil(Math.log10(Math.max(...fl)) + 0.05);
+  const [y0, y1] = span(points.map(p => p.bits_per_byte));
+  const {svg, x, y} = frame(W, H, m, x0, x1, y0, y1, 'FLOPs per byte', 'bits per byte', v => short(v));
+  const front = points.filter(p => p.frontier);
+  if (front.length) {
+    let d = `M${x(front[0].flops_per_byte)},${m.t}`;
+    front.forEach((p, i) => {
+      d += `V${y(p.bits_per_byte)}H${i + 1 < front.length ? x(front[i + 1].flops_per_byte) : W - m.r}`;
+    });
+    svg.append(s('path', {d, fill: 'none', stroke: 'var(--axis)', 'stroke-width': 2, 'stroke-linejoin': 'round'}));
+  }
+  const tip = tooltip(card);
+  for (const p of points) {
+    const cx = x(p.flops_per_byte), cy = y(p.bits_per_byte);
+    const dot = s('circle', {cx, cy, r: 6, fill: color(p.submission), stroke: 'var(--surface)', 'stroke-width': 2,
+                             'fill-opacity': p.frontier ? 1 : 0.45});
+    const hit = s('circle', {cx, cy, r: 14, fill: 'transparent'});
+    hit.addEventListener('pointermove', e => tip.show([
+      row(color(p.submission), `${p.submission}, ${p.config}`),
+      row(null, 'bits per byte', p.bits_per_byte.toFixed(4)),
+      row(null, 'FLOPs per byte', short(p.flops_per_byte)),
+      row(null, p.frontier ? 'on the frontier' : 'behind the frontier', p.seeds > 1 ? `${p.seeds} seeds` : '1 seed'),
+    ], ...place(card, svg, e)));
+    hit.addEventListener('pointerleave', tip.hide);
+    svg.append(dot);
+    if (points.length <= 12) {                           // above the point, clear of the frontier's line
+      const left = cx > W - m.r - 60;
+      svg.append(s('text', {x: cx + (left ? -9 : 9), y: cy - 10, class: 'name',
+                            'text-anchor': left ? 'end' : 'start'}, p.config));
+    }
+    svg.append(hit);
+  }
+  card.append(svg);
+  return card;
+}
+
+function curves(result, runs, color) {
+  const card = h('div', {class: 'card'});
+  card.append(h('h2', {}, 'Score as the stream is read'));
+  card.append(h('p', {class: 'sub'}, 'Bits per byte over everything read so far, for each run. ' +
+    'Move over the chart to read the values.'));
+  const W = 920, H = 380, m = {l: 52, r: 110, t: 26, b: 46};
+  const FROM = Math.max(1e4, state.rung / 1000);   // the first bytes are all near 8 bits and would flatten the rest
+  const lines = runs.map(run => {
+    const pts = [];
+    run.curve.bytes.forEach((b, i) => {
+      if (b >= FROM && b <= state.rung && run.curve.bits[i] !== null) pts.push([b, run.curve.bits[i] / b]);
+    });
+    return {run, pts};
+  }).filter(l => l.pts.length > 1);
+  if (!lines.length) return card;
+  const x0 = Math.log10(FROM), x1 = Math.ceil(Math.log10(state.rung) - 1e-9);
+  const [y0, y1] = span(lines.flatMap(l => l.pts.map(p => p[1])));
+  const {svg, x, y} = frame(W, H, m, x0, x1, y0, y1, 'bytes read', 'bits per byte', v => short(v, 'B'));
+  const ends = [];
+  for (const {run, pts} of lines) {
+    const d = pts.map((p, i) => `${i ? 'L' : 'M'}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join('');
+    svg.append(s('path', {d, fill: 'none', stroke: color(run.submission), 'stroke-width': 2,
+                          'stroke-linejoin': 'round', 'stroke-linecap': 'round'}));
+    const [bx, by] = pts[pts.length - 1];
+    svg.append(s('circle', {cx: x(bx), cy: y(by), r: 4, fill: color(run.submission), stroke: 'var(--surface)',
+                            'stroke-width': 2}));
+    ends.push({px: x(bx), py: y(by), name: run.config});
+  }
+  ends.sort((a, b) => a.py - b.py);
+  let last = -Infinity;
+  for (const e of lines.length <= 8 ? ends : []) {       // labels that would touch are moved apart, each on a leader
+    const ly = Math.max(e.py, last + 15);
+    svg.append(s('line', {x1: e.px + 6, y1: e.py, x2: e.px + 20, y2: ly, stroke: 'var(--axis)'}));
+    svg.append(s('text', {x: e.px + 24, y: ly + 4, class: 'name'}, e.name));
+    last = ly;
+  }
+  const cross = s('line', {y1: m.t, y2: H - m.b, stroke: 'var(--axis)', visibility: 'hidden'});
+  const pane = s('rect', {x: m.l, y: m.t, width: W - m.l - m.r, height: H - m.t - m.b, fill: 'transparent'});
+  const tip = tooltip(card), grid = [...new Set(lines.flatMap(l => l.pts.map(p => p[0])))].sort((a, b) => a - b);
+  pane.addEventListener('pointermove', e => {
+    const box = svg.getBoundingClientRect(), px = (e.clientX - box.left) / box.width * W;
+    const at = grid.reduce((a, b) => Math.abs(x(b) - px) < Math.abs(x(a) - px) ? b : a);
+    cross.setAttribute('x1', x(at)); cross.setAttribute('x2', x(at)); cross.setAttribute('visibility', 'visible');
+    const rows = lines.map(({run, pts}) => [run, pts.find(p => p[0] === at)]).filter(r => r[1])
+      .sort((a, b) => a[1][1] - b[1][1])
+      .map(([run, p]) => row(color(run.submission), `${run.submission}, ${run.config}, seed ${run.seed}`,
+                             p[1].toFixed(4)));
+    tip.show([h('b', {}, `${short(at, 'B')} read`), ...rows], ...place(card, svg, e));
+  });
+  pane.addEventListener('pointerleave', () => { cross.setAttribute('visibility', 'hidden'); tip.hide(); });
+  svg.append(cross, pane);
+  card.append(svg);
+  return card;
+}
+
+function table(result, points, color) {
+  const card = h('div', {class: 'card'}), wrap = h('div', {class: 'scroll'}), t = h('table');
+  card.append(h('h2', {}, 'The points'), h('p', {class: 'sub'}, 'Cheapest first. Each links to its run folder.'));
+  const head = h('tr');
+  for (const [name, cls] of [['Submission', ''], ['Config', ''], ['Frontier', ''], ['Seeds', 'n'],
+                             ['FLOPs per byte', 'n'], ['Bits per byte', 'n']])
+    head.append(h('th', cls ? {class: cls} : {}, name));
+  t.append(head);
+  const folder = Object.fromEntries(result.runs.map(r => [r.identity, r.folder]));
+  for (const p of points) {
+    const tr = h('tr'), name = h('td');
+    name.append(h('i', {class: 'key', style: `background:${color(p.submission)}`}),
+                h('a', {href: REPO + folder[p.runs[0]]}, p.submission));
+    tr.append(name, h('td', {}, p.config), h('td', {}, p.frontier ? 'on it' : ''), h('td', {class: 'n'}, p.seeds),
+              h('td', {class: 'n'}, short(p.flops_per_byte)), h('td', {class: 'n'}, p.bits_per_byte.toFixed(4)));
+    t.append(tr);
+  }
+  wrap.append(t); card.append(wrap);
+  return card;
+}
+
+function choices(id, label, items, current, name, pick) {
+  const box = document.getElementById(id);
+  box.replaceChildren(h('span', {}, label));
+  for (const item of items) {
+    const b = h('button', {'aria-pressed': String(item === current)}, name(item));
+    b.addEventListener('click', () => pick(item));
+    box.append(b);
+  }
+}
+async function show() {
+  const content = document.getElementById('content');
+  if (!state.data[state.dataset]) {
+    const entry = state.index.datasets.find(d => d.name === state.dataset);
+    state.data[state.dataset] = await (await fetch(`${BASE}/${entry.file}`)).json();
+  }
+  const result = state.data[state.dataset];
+  const rungs = result.rungs.map(r => r.bytes).filter(b => result.points[b] && result.points[b].length);
+  if (!rungs.includes(state.rung)) state.rung = rungs[rungs.length - 1];
+  choices('datasets', 'Dataset', state.index.datasets.map(d => d.name), state.dataset, d => d,
+          d => { state.dataset = d; show(); });
+  choices('rungs', 'Stream read', rungs, state.rung, b => short(b, 'B'), b => { state.rung = b; show(); });
+  const points = result.points[state.rung] || [], color = colors(result);
+  const shown = new Set(points.flatMap(p => p.runs)), runs = result.runs.filter(r => shown.has(r.identity));
+  const names = [...new Set(result.runs.map(r => r.submission))].sort(), parts = [];
+  if (names.length > 1) {
+    const legend = h('div', {class: 'legend'});
+    for (const n of names) {
+      const item = h('span');
+      item.append(h('i', {style: `background:${color(n)}`}), n);
+      legend.append(item);
+    }
+    parts.push(legend);
+  }
+  parts.push(frontier(result, points, color), curves(result, runs, color), table(result, points, color));
+  content.replaceChildren(...parts);
+}
+async function start() {
+  const status = document.getElementById('status');
+  try {
+    const got = await fetch(`${BASE}/index.json`);
+    if (!got.ok) throw new Error(got.status);
+    state.index = await got.json();
+  } catch (e) {
+    status.textContent = 'The results are not published yet.';
+    return;
+  }
+  if (state.index.format !== FORMAT) {
+    status.textContent = 'The results are in a newer format than this page reads.';
+    return;
+  }
+  if (!state.index.datasets.length) { status.textContent = 'No runs yet.'; return; }
+  state.dataset = state.index.datasets[0].name;
+  show();
+}
+start();
+</script>
+</body>
+</html>
