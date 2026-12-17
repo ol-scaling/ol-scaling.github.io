@@ -294,7 +294,8 @@ function frontier(result, points, color, refs) {
     `part is beaten by a point on it.` +
     (lines.length ? (far ? ' A dashed bar is a reference score, a compressor, from the least to the most compute it ' +
                            'is estimated to spend, in machine operations.'
-                         : ' A dashed line is a reference score: a compressor, whose compute is far off this axis.') : '') +
+                         : ' A dashed line is a reference score: a compressor, whose compute is far off this ' +
+                           'axis.') : '') +
     (human ? ' The dashed box is a person, as far as either figure is known.' : '')));
   if (drawn.length || person) {
     const show = h('div', {class: 'show'}, h('span', {class: 'label'}, 'Show'), toggle('References', 'refs'));
@@ -308,8 +309,8 @@ function frontier(result, points, color, refs) {
   const x1 = Math.max(Math.ceil(Math.log10(Math.max(...fl)) + 0.08), ...reach.map(v => Math.ceil(Math.log10(v))));
   const [y0, y1] = span([...points.map(p => p.bits_per_byte), ...lines.flatMap(r => pair(r.bits_per_byte)),
                          ...(human ? pair(human.bits_per_byte) : [])]);
-  const {svg, x, y} = frame(W, H, m, x0, x1, y0, y1, far ? 'FLOPs per byte (a compressor: operations)' : 'FLOPs per byte',
-                            x1 - x0 > 7 ? power : v => short(v));
+  const xlabel = far ? 'FLOPs per byte (a compressor: operations)' : 'FLOPs per byte';
+  const {svg, x, y} = frame(W, H, m, x0, x1, y0, y1, xlabel, x1 - x0 > 7 ? power : v => short(v));
   const tip = tooltip(panel), told = [];                 // told: what shows a reference's tip, under the points' own
   const tells = (mark, r) => {
     mark.addEventListener('pointermove', e => tip.show(said(r), e));
