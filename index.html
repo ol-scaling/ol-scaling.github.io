@@ -164,8 +164,8 @@ const BASE = '/bench/results', REPO = 'https://github.com/ol-scaling/bench/tree/
 const NS = 'http://www.w3.org/2000/svg', SLOTS = 8;
 // What the page opens on when its address names nothing else: the dataset, and the rung where it has been reached.
 const FIRST = {dataset: 'enwik9', rung: 1e8};
-// refs: whether reference scores are drawn; human: whether the compute axis runs on to what a person spends.
-const state = {index: null, data: {}, dataset: null, rung: null, refs: true, human: false};
+// refs: whether reference scores are drawn; far: whether the compute axis is run out to where the references are.
+const state = {index: null, data: {}, dataset: null, rung: null, refs: true, far: false};
 // The kinds of reference score. The first two are scored as a run is and drawn as lines; an offline score is listed
 // only; a person's is a band, since both its bits and its compute are known only within a range.
 const KIND = {measured: 'compressor, measured here', compressor: 'compressor, published',
@@ -177,6 +177,7 @@ const figure = (v, one) => v == null ? '' : Array.isArray(v) ? `${one(v[0])} to 
 const bits = r => Array.isArray(r.bits_per_byte) ? figure(r.bits_per_byte, v => +v.toFixed(3))
                                                  : r.bits_per_byte.toFixed(3);
 const times = v => {                                     // 7.6e12 as 7.6 × 10¹²
+  if (v < 1e4) return String(+v.toPrecision(2));
   const k = Math.floor(Math.log10(v)), lead = +(v / 10 ** k).toPrecision(2);
   return lead === 1 ? `10${sup(k)}` : `${lead} × 10${sup(k)}`;
 };
@@ -184,7 +185,8 @@ const flops = r => figure(r.flops_per_byte, times);
 function said(r) {
   // What a tip shows of a reference: its name and kind, its figures, and what it is.
   return [h('b', {}, r.name), row(null, KIND[r.kind]), row(null, 'bits per byte', bits(r)),
-          ...(r.flops_per_byte ? [row(null, 'FLOPs per byte', flops(r))] : []), h('div', {class: 'said'}, r.note)];
+          ...(r.flops_per_byte ? [row(null, r.kind === 'human' ? 'FLOPs per byte' : 'operations per byte, estimated',
+                                      flops(r))] : []), h('div', {class: 'said'}, r.note)];
 }
 
 function h(tag, attrs = {}, ...kids) {
@@ -276,32 +278,38 @@ function toggle(label, key) {
   return b;
 }
 function frontier(result, points, color, refs) {
-  // refs: the reference scores shown at this rung. Those scored as a run is are lines across the plot, since their
-  // compute is not known in FLOPs; a person's is a band, at the far right until the axis is run on to reach it.
+  // refs: the reference scores shown at this rung. Those scored as a run is are lines across the plot: their compute
+  // is far from the runs', and an estimate. A person's is a band at the far right. With the axis run out to the
+  // references (state.far), each that has a compute figure is at its place: a bar from its low figure to its high one.
   const panel = h('section', {class: 'panel'}), split = h('div', {class: 'split'}), left = h('div');
   const front = points.filter(p => p.frontier);
   const drawn = refs.filter(r => r.kind === 'measured' || r.kind === 'compressor');
   const person = refs.find(r => r.kind === 'human' && r.flops_per_byte);
-  const lines = state.refs ? drawn : [], human = state.refs ? person : null, far = Boolean(human && state.human);
+  const lines = state.refs ? drawn : [], human = state.refs ? person : null;
+  const known = [...lines, ...(human ? [human] : [])].filter(r => r.flops_per_byte);    // those with a compute figure
+  const far = Boolean(known.length && state.far);
   left.append(h('h2', {}, 'Compute against score'));
   left.append(h('p', {class: 'sub'}, `${points.length} configuration${points.length === 1 ? '' : 's'} over the ` +
     `first ${short(state.rung, 'B')} of ${result.dataset}. The line is the frontier; everything in the shaded ` +
     `part is beaten by a point on it.` +
-    (lines.length ? ' A dashed line is a reference score: a compressor, which has no place on the compute axis.' : '') +
+    (lines.length ? (far ? ' A dashed bar is a reference score, a compressor, from the least to the most compute it ' +
+                           'is estimated to spend, in machine operations.'
+                         : ' A dashed line is a reference score: a compressor, whose compute is far off this axis.') : '') +
     (human ? ' The dashed box is a person, as far as either figure is known.' : '')));
   if (drawn.length || person) {
     const show = h('div', {class: 'show'}, h('span', {class: 'label'}, 'Show'), toggle('References', 'refs'));
-    if (human) show.append(toggle('Compute up to a person’s', 'human'));
+    if (known.length) show.append(toggle('Compute out to the references', 'far'));
     left.append(show);
   }
   const W = 760, H = 430, m = {l: 44, r: 16, t: 28, b: 44};
   const fl = points.map(p => p.flops_per_byte);
-  const x0 = Math.floor(Math.log10(Math.min(...fl)) - 0.08);
-  const x1 = far ? Math.ceil(Math.log10(pair(human.flops_per_byte)[1]))
-                 : Math.ceil(Math.log10(Math.max(...fl)) + 0.08);
+  const reach = far ? known.flatMap(r => pair(r.flops_per_byte)) : [];
+  const x0 = Math.min(Math.floor(Math.log10(Math.min(...fl)) - 0.08), ...reach.map(v => Math.floor(Math.log10(v))));
+  const x1 = Math.max(Math.ceil(Math.log10(Math.max(...fl)) + 0.08), ...reach.map(v => Math.ceil(Math.log10(v))));
   const [y0, y1] = span([...points.map(p => p.bits_per_byte), ...lines.flatMap(r => pair(r.bits_per_byte)),
                          ...(human ? pair(human.bits_per_byte) : [])]);
-  const {svg, x, y} = frame(W, H, m, x0, x1, y0, y1, 'FLOPs per byte', x1 - x0 > 7 ? power : v => short(v));
+  const {svg, x, y} = frame(W, H, m, x0, x1, y0, y1, far ? 'FLOPs per byte (a compressor: operations)' : 'FLOPs per byte',
+                            x1 - x0 > 7 ? power : v => short(v));
   const tip = tooltip(panel), told = [];                 // told: what shows a reference's tip, under the points' own
   const tells = (mark, r) => {
     mark.addEventListener('pointermove', e => tip.show(said(r), e));
@@ -323,13 +331,17 @@ function frontier(result, points, color, refs) {
   const named = [];                                      // the names of the lines, kept clear of one another
   for (const r of [...lines].sort((a, b) => pair(a.bits_per_byte)[0] - pair(b.bits_per_byte)[0])) {
     const at = y(pair(r.bits_per_byte)[0]), name = `${r.name} ${bits(r)}`, w = name.length * 7;
-    let from = m.l + 8;
+    // Where it runs: across the plot, or, with the axis run out and its compute known, between its two figures.
+    const bar = far && r.flops_per_byte, [f0, f1] = bar ? pair(r.flops_per_byte) : [];
+    const xa = bar ? x(f0) : m.l, xb = bar ? Math.max(x(f1), x(f0) + 6) : W - m.r;
+    let from = bar ? Math.min(xa, W - m.r - w) : m.l + 8;
     for (const q of named) if (Math.abs(q.at - at) < 13 && from < q.to + 14 && q.from < from + w) from = q.to + 14;
     named.push({at, from, to: from + w});
-    svg.append(s('line', {x1: m.l, x2: W - m.r, y1: at, y2: at, stroke: 'var(--ink-2)', 'stroke-width': 1,
-                          'stroke-dasharray': r.kind === 'measured' ? '2 4' : '7 4'}));
-    svg.append(s('text', {x: from, y: at - 5, class: 'ref'}, name));
-    tells(s('line', {x1: m.l, x2: W - m.r, y1: at, y2: at, stroke: 'transparent', 'stroke-width': 11}), r);
+    svg.append(s('line', {x1: xa, x2: xb, y1: at, y2: at, stroke: 'var(--ink-2)', 'stroke-width': bar ? 3 : 1,
+                          'stroke-dasharray': bar ? '4 2' : r.kind === 'measured' ? '2 4' : '7 4'}));
+    svg.append(s('text', {x: from, y: at - 6, class: 'ref'}, name));
+    tells(s('line', {x1: bar ? xa - 6 : xa, x2: bar ? xb + 6 : xb, y1: at, y2: at, stroke: 'transparent',
+                     'stroke-width': 11}), r);
   }
   let d = `M${x(front[0].flops_per_byte)},${m.t}`;
   front.forEach((p, i) => {
@@ -479,8 +491,9 @@ function references(refs) {
   panel.append(h('h2', {}, 'Reference scores'), h('p', {class: 'sub'}, 'Numbers from outside the runs, for scale. ' +
     'None is a point and none is ranked. A compressor is scored as a run is, and only those that bring nothing ' +
     'from before are listed; a score after several passes, or on text held back, is not comparable and is not ' +
-    'drawn.'));
-  for (const [name, cls] of [['Name', ''], ['Kind', ''], ['Bits per byte', 'n'], ['FLOPs per byte', 'n'],
+    'drawn. A compressor does almost no floating point, so its compute is an estimate in machine operations, ' +
+    'from its time or its size, a low and a high figure: good for how many powers of ten away it is, no more.'));
+  for (const [name, cls] of [['Name', ''], ['Kind', ''], ['Bits per byte', 'n'], ['Compute per byte', 'n'],
                              ['What it is', ''], ['From', '']])
     head.append(h('th', cls ? {class: cls} : {}, name));
   for (const r of [...refs].sort((a, b) => pair(a.bits_per_byte)[0] - pair(b.bits_per_byte)[0]))
