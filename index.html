@@ -12,7 +12,7 @@
 :root {
   color-scheme: light;
   --ground: #eef1ee; --surface: #ffffff; --ink: #14171a; --ink-2: #5d6569; --grid: #e7e7e7; --axis: #c2c2c2;
-  --rule: #d5dad6; --wash: rgba(20,23,26,0.045); --hover: rgba(20,23,26,0.06);
+  --rule: #d5dad6; --wash: rgba(20,23,26,0.045); --hover: rgba(20,23,26,0.06); --band: rgba(20,23,26,0.11);
   --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2;
   --s8: #ec4647; --other: #8c8c8c;
   --display: "Bricolage Grotesque", "IBM Plex Sans", system-ui, sans-serif;
@@ -23,7 +23,7 @@
   :root {
     color-scheme: dark;
     --ground: #0d1011; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --grid: #303030; --axis: #474747;
-    --rule: #2c3132; --wash: rgba(255,255,255,0.05); --hover: rgba(255,255,255,0.08);
+    --rule: #2c3132; --wash: rgba(255,255,255,0.05); --hover: rgba(255,255,255,0.08); --band: rgba(255,255,255,0.13);
     --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef;
     --s8: #eb6263; --other: #7a7a7a;
   }
@@ -93,6 +93,13 @@ svg { display: block; width: 100%; height: auto; overflow: visible; }
 svg text { font: 11.5px var(--mono); fill: var(--ink-2); }
 svg text.name { fill: var(--ink); font-size: 12px; }
 svg .dot { transition: r 0.12s; }
+/* A reference score: a number from outside the runs. Its name keeps a rim of the surface, so it reads over a line. */
+svg text.ref { paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; }
+.show { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 10px; }
+.show .label { margin-right: 8px; }
+.show button { font-size: 12px; padding: 5px 11px; }
+.tip .said { white-space: normal; max-width: 320px; color: var(--ink-2); margin-top: 5px; }
+td.said { white-space: normal; min-width: 300px; max-width: 520px; color: var(--ink-2); font-size: 13px; }
 .tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--rule);
        border-radius: 10px; padding: 9px 11px; font-size: 12.5px; box-shadow: 0 6px 22px rgba(0,0,0,0.14);
        white-space: nowrap; display: none; z-index: 2; }
@@ -155,7 +162,28 @@ footer { color: var(--ink-2); font-size: 13px; margin-top: 36px; }
 'use strict';
 const BASE = '/bench/results', REPO = 'https://github.com/ol-scaling/bench/tree/main/', FORMAT = 1;
 const NS = 'http://www.w3.org/2000/svg', SLOTS = 8;
-const state = {index: null, data: {}, dataset: null, rung: null};
+// refs: whether reference scores are drawn; human: whether the compute axis runs on to what a person spends.
+const state = {index: null, data: {}, dataset: null, rung: null, refs: true, human: false};
+// The kinds of reference score. The first two are scored as a run is and drawn as lines; an offline score is listed
+// only; a person's is a band, since both its bits and its compute are known only within a range.
+const KIND = {measured: 'compressor, measured here', compressor: 'compressor, published',
+              offline: 'several passes, not comparable', human: 'a person'};
+const pair = v => Array.isArray(v) ? v : [v, v];
+const sup = k => String(k).replace(/\d/g, d => '⁰¹²³⁴⁵⁶⁷⁸⁹'[d]).replace('-', '⁻');
+const power = v => `10${sup(Math.round(Math.log10(v)))}`;
+const figure = (v, one) => v == null ? '' : Array.isArray(v) ? `${one(v[0])} to ${one(v[1])}` : one(v);
+const bits = r => Array.isArray(r.bits_per_byte) ? figure(r.bits_per_byte, v => +v.toFixed(3))
+                                                 : r.bits_per_byte.toFixed(3);
+const times = v => {                                     // 7.6e12 as 7.6 × 10¹²
+  const k = Math.floor(Math.log10(v)), lead = +(v / 10 ** k).toPrecision(2);
+  return lead === 1 ? `10${sup(k)}` : `${lead} × 10${sup(k)}`;
+};
+const flops = r => figure(r.flops_per_byte, times);
+function said(r) {
+  // What a tip shows of a reference: its name and kind, its figures, and what it is.
+  return [h('b', {}, r.name), row(null, KIND[r.kind]), row(null, 'bits per byte', bits(r)),
+          ...(r.flops_per_byte ? [row(null, 'FLOPs per byte', flops(r))] : []), h('div', {class: 'said'}, r.note)];
+}
 
 function h(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
@@ -239,26 +267,77 @@ const seeds = p => p.diverged ? `${p.seeds} of ${p.seeds + p.diverged}` : String
 // Whether a run diverged before the rung now shown: it has no point there.
 const gone = run => run.ranked && run.diverged != null && run.diverged < state.rung;
 
-function frontier(result, points, color) {
+function toggle(label, key) {
+  // A button that turns one of the state's switches on and off, and draws the page again.
+  const b = h('button', {'aria-pressed': String(state[key])}, label);
+  b.addEventListener('click', () => { state[key] = !state[key]; show(); });
+  return b;
+}
+function frontier(result, points, color, refs) {
+  // refs: the reference scores shown at this rung. Those scored as a run is are lines across the plot, since their
+  // compute is not known in FLOPs; a person's is a band, at the far right until the axis is run on to reach it.
   const panel = h('section', {class: 'panel'}), split = h('div', {class: 'split'}), left = h('div');
   const front = points.filter(p => p.frontier);
+  const drawn = refs.filter(r => r.kind === 'measured' || r.kind === 'compressor');
+  const person = refs.find(r => r.kind === 'human' && r.flops_per_byte);
+  const lines = state.refs ? drawn : [], human = state.refs ? person : null, far = Boolean(human && state.human);
   left.append(h('h2', {}, 'Compute against score'));
   left.append(h('p', {class: 'sub'}, `${points.length} configuration${points.length === 1 ? '' : 's'} over the ` +
     `first ${short(state.rung, 'B')} of ${result.dataset}. The line is the frontier; everything in the shaded ` +
-    `part is beaten by a point on it.`));
+    `part is beaten by a point on it.` +
+    (lines.length ? ' A dashed line is a reference score: a compressor, which has no place on the compute axis.' : '') +
+    (human ? ' The dashed box is a person, as far as either figure is known.' : '')));
+  if (drawn.length || person) {
+    const show = h('div', {class: 'show'}, h('span', {class: 'label'}, 'Show'), toggle('References', 'refs'));
+    if (human) show.append(toggle('Compute up to a person’s', 'human'));
+    left.append(show);
+  }
   const W = 760, H = 430, m = {l: 44, r: 16, t: 28, b: 44};
   const fl = points.map(p => p.flops_per_byte);
-  const x0 = Math.floor(Math.log10(Math.min(...fl)) - 0.08), x1 = Math.ceil(Math.log10(Math.max(...fl)) + 0.08);
-  const [y0, y1] = span(points.map(p => p.bits_per_byte));
-  const {svg, x, y} = frame(W, H, m, x0, x1, y0, y1, 'FLOPs per byte', v => short(v));
+  const x0 = Math.floor(Math.log10(Math.min(...fl)) - 0.08);
+  const x1 = far ? Math.ceil(Math.log10(pair(human.flops_per_byte)[1]))
+                 : Math.ceil(Math.log10(Math.max(...fl)) + 0.08);
+  const [y0, y1] = span([...points.map(p => p.bits_per_byte), ...lines.flatMap(r => pair(r.bits_per_byte)),
+                         ...(human ? pair(human.bits_per_byte) : [])]);
+  const {svg, x, y} = frame(W, H, m, x0, x1, y0, y1, 'FLOPs per byte', x1 - x0 > 7 ? power : v => short(v));
+  const tip = tooltip(panel), told = [];                 // told: what shows a reference's tip, under the points' own
+  const tells = (mark, r) => {
+    mark.addEventListener('pointermove', e => tip.show(said(r), e));
+    mark.addEventListener('pointerleave', () => tip.hide());
+    told.push(mark);
+  };
+  if (human) {
+    const [b0, b1] = pair(human.bits_per_byte), [f0, f1] = pair(human.flops_per_byte);
+    const x0b = far ? x(f0) : W - m.r - 12, x1b = far ? x(f1) : W - m.r;
+    const box = s('rect', {x: x0b, y: y(b1), width: x1b - x0b, height: y(b0) - y(b1), fill: 'var(--band)',
+                           stroke: 'var(--ink-2)', 'stroke-width': 1, 'stroke-dasharray': '3 3'});
+    svg.append(box);
+    if (far) svg.append(s('text', {x: (x0b + x1b) / 2, y: y(b1) - 8, 'text-anchor': 'middle', class: 'ref name'},
+                          human.name));
+    else svg.append(s('text', {x: x0b - 8, y: (y(b0) + y(b1)) / 2 + 4, 'text-anchor': 'end', class: 'ref'},
+                      `${human.name}, at ${flops(human)} FLOPs per byte →`));
+    tells(box, human);
+  }
+  const named = [];                                      // the names of the lines, kept clear of one another
+  for (const r of [...lines].sort((a, b) => pair(a.bits_per_byte)[0] - pair(b.bits_per_byte)[0])) {
+    const at = y(pair(r.bits_per_byte)[0]), name = `${r.name} ${bits(r)}`, w = name.length * 7;
+    let from = m.l + 8;
+    for (const q of named) if (Math.abs(q.at - at) < 13 && from < q.to + 14 && q.from < from + w) from = q.to + 14;
+    named.push({at, from, to: from + w});
+    svg.append(s('line', {x1: m.l, x2: W - m.r, y1: at, y2: at, stroke: 'var(--ink-2)', 'stroke-width': 1,
+                          'stroke-dasharray': r.kind === 'measured' ? '2 4' : '7 4'}));
+    svg.append(s('text', {x: from, y: at - 5, class: 'ref'}, name));
+    tells(s('line', {x1: m.l, x2: W - m.r, y1: at, y2: at, stroke: 'transparent', 'stroke-width': 11}), r);
+  }
   let d = `M${x(front[0].flops_per_byte)},${m.t}`;
   front.forEach((p, i) => {
     d += `V${y(p.bits_per_byte)}H${i + 1 < front.length ? x(front[i + 1].flops_per_byte) : W - m.r}`;
   });
-  svg.append(s('path', {d: `${d}V${m.t}Z`, fill: 'var(--wash)'}));
-  svg.append(s('path', {d, fill: 'none', stroke: 'var(--ink)', 'stroke-width': 1.5, 'stroke-linejoin': 'round'}));
+  svg.append(s('path', {d: `${d}V${m.t}Z`, fill: 'var(--wash)', 'pointer-events': 'none'}));
+  svg.append(s('path', {d, fill: 'none', stroke: 'var(--ink)', 'stroke-width': 1.5, 'stroke-linejoin': 'round',
+                        'pointer-events': 'none'}));
   svg.append(s('text', {x: m.l + 10, y: H - m.b - 10}, '↙ better'));
-  const tip = tooltip(panel), dots = {}, placed = [];
+  const dots = {}, placed = [];
   const lit = (p, on) => {
     dots[id(p)].setAttribute('r', on ? 9 : p.frontier ? 6 : 5);
     for (const li of panel.querySelectorAll('.front li')) li.classList.toggle('lit', on && li.dataset.id === id(p));
@@ -278,6 +357,7 @@ function frontier(result, points, color) {
       }
     }
   }
+  svg.append(...told);
   for (const p of points) {
     const hit = s('circle', {cx: x(p.flops_per_byte), cy: y(p.bits_per_byte), r: 13, fill: 'transparent'});
     hit.addEventListener('pointermove', e => {
@@ -391,6 +471,25 @@ function table(result, points, lost, color) {
   return panel;
 }
 
+function references(refs) {
+  // Every reference score shown at this rung, with what it is and where it is from; fewest bits first.
+  const panel = h('section', {class: 'panel'}), body = h('tbody'), head = h('tr');
+  panel.append(h('h2', {}, 'Reference scores'), h('p', {class: 'sub'}, 'Numbers from outside the runs, for scale. ' +
+    'None is a point and none is ranked. A compressor is scored as a run is, and only those that bring nothing ' +
+    'from before are listed; a score after several passes, or on text held back, is not comparable and is not ' +
+    'drawn.'));
+  for (const [name, cls] of [['Name', ''], ['Kind', ''], ['Bits per byte', 'n'], ['FLOPs per byte', 'n'],
+                             ['What it is', ''], ['From', '']])
+    head.append(h('th', cls ? {class: cls} : {}, name));
+  for (const r of [...refs].sort((a, b) => pair(a.bits_per_byte)[0] - pair(b.bits_per_byte)[0]))
+    body.append(h('tr', {}, h('td', {}, r.name), h('td', {}, KIND[r.kind]), h('td', {class: 'n'}, bits(r)),
+      h('td', {class: 'n'}, flops(r)), h('td', {class: 'said'}, r.note),
+      h('td', {}, /^https?:/.test(r.source) ? h('a', {href: r.source}, 'source ↗') : h('span', {class: 'note'},
+                                                                                         r.source))));
+  panel.append(h('div', {class: 'scroll'}, h('table', {}, h('thead', {}, head), body)));
+  return panel;
+}
+
 function tape(result, reached) {
   // The stream on a log scale, its rungs as places on it. A rung no run has reached is shown, and cannot be chosen.
   const box = document.getElementById('tape'), all = result.rungs.map(r => r.bytes);
@@ -436,8 +535,11 @@ async function show() {
   const runs = result.runs.filter(r => shown.has(r.identity) || gone(r));
   const legend = h('div', {class: 'legend'});
   for (const n of names) legend.append(h('span', {}, h('i', {class: 'key', style: `background:${color(n)}`}), n));
-  content.replaceChildren(...(names.length > 1 ? [legend] : []), frontier(result, points, color),
-                          curves(result, runs, color), table(result, points, lost, color));
+  // A reference with no rung of its own is shown at every rung. Results written before there were any have none.
+  const refs = (result.references || []).filter(r => r.bytes == null || r.bytes === state.rung);
+  content.replaceChildren(...(names.length > 1 ? [legend] : []), frontier(result, points, color, refs),
+                          curves(result, runs, color), table(result, points, lost, color),
+                          ...(refs.length ? [references(refs)] : []));
 }
 async function start() {
   const status = document.getElementById('status');
