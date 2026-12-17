@@ -162,6 +162,8 @@ footer { color: var(--ink-2); font-size: 13px; margin-top: 36px; }
 'use strict';
 const BASE = '/bench/results', REPO = 'https://github.com/ol-scaling/bench/tree/main/', FORMAT = 1;
 const NS = 'http://www.w3.org/2000/svg', SLOTS = 8;
+// What the page opens on when its address names nothing else: the dataset, and the rung where it has been reached.
+const FIRST = {dataset: 'enwik9', rung: 1e8};
 // refs: whether reference scores are drawn; human: whether the compute axis runs on to what a person spends.
 const state = {index: null, data: {}, dataset: null, rung: null, refs: true, human: false};
 // The kinds of reference score. The first two are scored as a run is and drawn as lines; an offline score is listed
@@ -515,6 +517,7 @@ async function show() {
   }
   const result = state.data[state.dataset];
   const reached = result.rungs.map(r => r.bytes).filter(b => result.points[b] && result.points[b].length);
+  if (state.rung == null && reached.includes(FIRST.rung)) state.rung = FIRST.rung;
   if (!reached.includes(state.rung)) state.rung = reached[reached.length - 1];
   history.replaceState(null, '', `#${state.dataset}/${state.rung}`);
   const picks = document.getElementById('datasets');
@@ -557,7 +560,8 @@ async function start() {
   }
   if (!state.index.datasets.length) { status.textContent = 'No runs yet.'; return; }
   const [name, rung] = decodeURIComponent(location.hash.slice(1)).split('/');
-  state.dataset = state.index.datasets.some(d => d.name === name) ? name : state.index.datasets[0].name;
+  const has = n => state.index.datasets.some(d => d.name === n);
+  state.dataset = has(name) ? name : has(FIRST.dataset) ? FIRST.dataset : state.index.datasets[0].name;
   state.rung = Number(rung) || null;
   show();
 }
